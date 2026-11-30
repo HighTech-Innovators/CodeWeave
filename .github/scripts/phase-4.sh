@@ -97,6 +97,8 @@ contract_check() {
   return $ok
 }
 
+# The LOOP_* settings are read by gen_validate_loop (lib/local.sh).
+# shellcheck disable=SC2034
 step_iterate() {
   [ -f "$HARNESS/harness-complete.md" ] || [ "${DRY_RUN:-false}" = "true" ] || {
     echo "ERROR: $HARNESS/harness-complete.md not found — Phase 3 must complete first" >&2; exit 1; }

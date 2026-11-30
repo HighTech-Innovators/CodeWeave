@@ -22,6 +22,8 @@ step_clone() {
   exclude_from_outer "src/" "tools/" "base/"
 }
 
+# The LOOP_* settings are read by gen_validate_loop (lib/local.sh).
+# shellcheck disable=SC2034
 step_iterate() {
   if [ ! -f "$CW_RESULTS/ADR-INDEX.md" ]; then
     if [ "${DRY_RUN:-false}" = "true" ]; then

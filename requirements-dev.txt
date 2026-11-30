@@ -5,3 +5,5 @@
 pytest>=9.2.0,<10
 numpy>=2.5.5,<3
 scipy>=1.18.1,<2
+# Local runs: .github/scripts/tools/image_diff.py compares rendered screenshots.
+pillow>=12,<14

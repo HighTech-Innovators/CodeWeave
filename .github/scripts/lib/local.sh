@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Helpers for the local Phases 3–8 (run by run-local.sh). Sourced after
 # common.sh by phase-3.sh … phase-8.sh. Bash 3.2 compatible.
 #
@@ -193,6 +194,8 @@ harness_build() {
   [ $rc -eq 0 ] || return $rc
   path=$(grep -v '^[[:space:]]*$' "$log" | tail -1)
   [ -e "$path" ] || { echo "ERROR: build.sh did not print an existing artefact path (got: $path)" >&2; return 1; }
+  # The build output, read by phase-5.sh and phase-7.sh.
+  # shellcheck disable=SC2034
   BUILT_ARTEFACT="$path"
 }
 

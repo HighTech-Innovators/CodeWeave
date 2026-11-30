@@ -8,7 +8,7 @@ case "$1" in
     echo "water" > "$OUT/entries" ;;
   --list) cat "$3/entries" ;;
   --run)
-    BUILD="$2"; ENTRY="$4"; OUT="$6"; mkdir -p "$OUT"
+    BUILD="$2"; OUT="$6"; mkdir -p "$OUT"
     "$CW_PY" - "$OUT" "$(cat "$BUILD/variant")" <<'EOF'
 import json, random, sys
 out, variant = sys.argv[1], sys.argv[2]

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Profile chains. Sourced by assemble-constraints.sh and run-local.sh. Bash 3.2 compatible.
 #
 # A profile (profiles/<name>/) may build on another one: its profile.env names it with

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared helpers for the phase scripts (.github/scripts/phase-*.sh).
 # Sourced, never executed. Keep it bash 3.2 compatible: run-local.sh runs these
 # scripts with macOS /bin/bash (no mapfile, no associative arrays, no ${x,,}).
@@ -7,6 +8,8 @@
 # folders (docs/adr/, Assets/, ...). The prompts in work/, generate-indexes.js
 # and the docs use the same name — change them together.
 CW_RESULTS_DIR="codeweave-results"
+# Read by the phase scripts that source this file.
+# shellcheck disable=SC2034
 CW_RESULTS="src/${CW_RESULTS_DIR}"
 
 # set_output KEY VALUE — a GitHub Actions step output. Outside Actions it goes

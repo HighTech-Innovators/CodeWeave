@@ -282,7 +282,7 @@ step_cycle() {
       fi
 
       group "Optimization $n, attempt $iter — correctness gates"
-      local all_changed scopes selftests s failed=""
+      local all_changed scopes selftests failed=""
       all_changed=$( { git -C src diff --name-only "$base_sha"; git -C src ls-files --others --exclude-standard; } | sort -u | tr '\n' ' ')
       scopes="$(scopes_for_changes "$all_changed") $(val_field 'Test scopes' | tr ',' ' ')"
       selftests=$(echo "$scopes" | tr ' ' '\n' | grep '^selftest:' | sed 's/^selftest://' | sort -u | tr '\n' ',' | sed 's/,$//')
