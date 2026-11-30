@@ -10,11 +10,13 @@ Both artefacts must already exist; nothing is built here and no agent runs.
 Protocol:
   1. Heat-soak: discarded A launches until --heat-soak seconds have passed, so
      the (fanless) machine is at its working temperature for every counted launch.
-  2. One discarded warm-up launch per side (cold caches).
+  2. One discarded warm-up launch per side (cold caches); A needs none after a heat-soak,
+     whose launches were A's.
   3. --pairs pairs in alternating order: ABBA… (or BAAB… with --order BAAB).
   4. Each launch records thermal pressure before/after and the harness's noise
      report. A launch is discarded and repeated in the same slot (max --retries)
-     when it failed, was not quiet, the thermal level went above --max-thermal
+     when it failed, was not quiet (unless --noise tolerant: then it counts, marked
+     "noisy"), the thermal level went above --max-thermal
      (default 1, "moderate": a heat-soaked fanless Mac sits there, and A and B
      alternate in it alike), or work was still pending; a wrong window size
      aborts the block.
@@ -27,7 +29,8 @@ Protocol:
 The harness scripts (frozen at Checkpoint 1) are called as:
   game:  run.sh   --artifact APP --out LAUNCH_DIR
   bench: bench.sh --run BENCHDIR --entry E --out LAUNCH_DIR
-and must write LAUNCH_DIR/metrics.json. Records are written only here, to
+and must write LAUNCH_DIR/metrics.json. With --views, each launch gets CW_VIEWS (the
+views wanted, comma-separated); a harness that can measure fewer views does so. Records are written only here, to
 DIR/records.json, after every launch.
 """
 
@@ -57,6 +60,27 @@ def load_average():
         return None
 
 
+def signal_group(pgid, sig):
+    """Signal process group PGID; False once nothing in it is left. macOS refuses the whole
+    group with EPERM when one member cannot be signalled (e.g. a zombie), so then each
+    member is signalled on its own."""
+    try:
+        os.killpg(pgid, sig)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        out = subprocess.run(["pgrep", "-g", str(pgid)], capture_output=True, text=True).stdout
+        alive = False
+        for pid in out.split():
+            try:
+                os.kill(int(pid), sig)
+                alive = True
+            except (ProcessLookupError, PermissionError, ValueError):
+                pass
+        return alive
+
+
 def run_with_timeout(cmd, timeout, log_path, env):
     with open(log_path, "w") as log:
         proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
@@ -65,12 +89,14 @@ def run_with_timeout(cmd, timeout, log_path, env):
             return proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             for sig in (signal.SIGTERM, signal.SIGKILL):
-                try:
-                    os.killpg(proc.pid, sig)
-                except ProcessLookupError:
+                if not signal_group(proc.pid, sig):
                     break
                 time.sleep(5)
-            proc.wait()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
             log.write(f"\n[measure.py] timed out after {timeout} s\n")
             return 124
 
@@ -113,6 +139,8 @@ class Block:
             cmd = [str(harness / "bench.sh"), "--run", artefact, "--entry", self.args.entry,
                    "--out", str(ldir)]
         env = dict(os.environ, CW_LAUNCH_ROLE=role, CW_LAUNCH_SIDE=side)
+        if self.args.views:
+            env["CW_VIEWS"] = self.args.views
         t_before, load_before = thermal_level(), load_average()
         started = time.time()
         rc = run_with_timeout(cmd, self.args.launch_timeout, ldir / "launch.log", env)
@@ -158,7 +186,10 @@ class Block:
             return f"thermal pressure {e['thermal_before']}→{e['thermal_after']} (above {self.args.max_thermal})"
         noise = m.get("noise") or {}
         if noise.get("quiet") is False:
-            return "not quiet: " + ", ".join(noise.get("reasons") or ["unspecified"])
+            if getattr(self.args, "noise", "strict") == "tolerant":
+                e["noisy"] = noise.get("reasons") or ["unspecified"]   # counted; A and B alternate
+            else:
+                return "not quiet: " + ", ".join(noise.get("reasons") or ["unspecified"])
         if self.args.kind == "game":
             if self.args.window and m.get("window") and m["window"] != self.args.window:
                 raise SystemExit(f"window size {m['window']} differs from {self.args.window}; "
@@ -192,12 +223,16 @@ class Block:
     def measure(self):
         a = self.args
         first, second = ("A", "B") if a.order == "ABBA" else ("B", "A")
+        soaked = False
         if a.heat_soak > 0:
             print(f"heat-soak: discarded A launches for at least {a.heat_soak} s", flush=True)
             t0 = time.time()
             while time.time() - t0 < a.heat_soak:
                 self.launch("A", "heat-soak")
+                soaked = True
         for side in (first, second):
+            if side == "A" and soaked:
+                continue   # the heat-soak launches already ran A: its caches are warm
             for _ in range(a.warmups):
                 self.launch(side, "warm-up")
         whole = 0
@@ -244,6 +279,11 @@ def main():
     ap.add_argument("--launch-timeout", type=int, default=900)
     ap.add_argument("--max-thermal", type=int, default=int(os.environ.get("MEASURE_MAX_THERMAL", "1")),
                     help="highest thermal pressure level a counted launch may see (0 nominal, 1 moderate, 2 heavy)")
+    ap.add_argument("--views", default="",
+                    help="comma-separated views each launch should measure (passed to run.sh as CW_VIEWS; "
+                         "a harness that cannot pick views measures them all)")
+    ap.add_argument("--noise", choices=["strict", "tolerant"], default="strict",
+                    help="tolerant: a launch the harness reports as not quiet is counted (and marked), not repeated")
     ap.add_argument("--max-a-failures", type=int, default=3,
                     help="abort the block (exit 2) after this many failed A launches in a row")
     ap.add_argument("--ignore-thermal", action="store_true",

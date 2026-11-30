@@ -41,7 +41,9 @@ Use exactly these numbered sections:
    (frame / main-thread CPU / GPU ms; how many frames per view), window size control,
    how a screenshot of each view is taken (the rendered-output check needs one per view
    when it is on — your instruction says whether it is), output files and their format, how noise is detected (which files), the machine lock
-   and health check, typical duration per launch, anything wiped between launches.
+   and health check, typical duration per launch, anything wiped between launches, and
+   how a launch can measure only some views (`CW_VIEWS`, for screening launches): which
+   steps or stops it can leave out, and how long such a launch takes.
    **Loading views**, when the project's goals ask for faster loading (see
    `constraints/harness.md`): the event each one plays (an arrival or a fixed move), how
    it is started the same way in every launch, which caches are emptied or kept, what

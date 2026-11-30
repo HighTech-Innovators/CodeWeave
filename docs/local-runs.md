@@ -192,8 +192,8 @@ later) when the Mac is not fit.
 
 **How a measurement block works** (trusted code, `.github/scripts/tools/measure.py`):
 both builds exist before measuring; inside the target's machine reservation the Mac is
-first heat-soaked with discarded launches (`MEASURE_HEAT_SOAK`, default 180 s), each side
-gets a discarded warm-up launch, then `MEASURE_PAIRS` (6) A/B pairs alternate (ABBA, or
+first heat-soaked with discarded launches (`MEASURE_HEAT_SOAK`, default 180 s), B (and A
+when there was no heat-soak, whose launches are A's) gets a discarded warm-up launch, then `MEASURE_PAIRS` (6) A/B pairs alternate (ABBA, or
 BAAB in every other cycle). A launch that was not quiet, saw thermal pressure above
 `MEASURE_MAX_THERMAL` (default 1, "moderate", where a heat-soaked fanless Mac settles; A
 and B alternate in it alike), or had work still loading is repeated in the same slot.
@@ -228,6 +228,28 @@ selection is told what earlier rounds tried, and Phase 8 reports every round, wi
 family-wise correction over all of them. A newer version of your code is a new base:
 that needs `reset` and a full run instead.
 
+## Faster cycles
+
+The full protocol runs every correctness gate before measuring, and measures every view in
+every launch. For an application whose launch takes minutes, that is most of an
+optimization's hour, spent mostly on changes that lose. These settings trade some of it for
+time. The core defaults keep the full protocol; the `rendering` profile (and so `unity`,
+which builds on it) turns them on; a target's `target.env` can set each one back.
+
+| Setting | Full protocol | Faster | What changes |
+|---|---|---|---|
+| `GATES_BEFORE_MEASURE` | `all` | `quick` | Before measuring, only `GATES_QUICK` runs (and the build). The full gates run after measuring, and only for a KEEP or INVESTIGATE; one that fails them becomes FAILED ("measured KEEP, then failed the full gates"), with its numbers kept. |
+| `GATES_QUICK` | — | e.g. `selftest:noise` | Gates for `quick` mode: `core`, `scope:<s>`, `selftest:<s>`. Pick a few minutes of tests that catch a broken change (a determinism or fingerprint check). Empty = the build only. |
+| `GATES_PARALLEL` | `off` | `on` | Self-test gates play the built application, not the tree, so they run beside the unit-test gates. Failures are still judged against the base one at a time. Scope gates get `CW_GATES_DONE=core`, so a harness can skip core tests the core gate just ran. |
+| `MEASURE_SCREEN` | `off` | `on` | A screening block first: `MEASURE_SCREEN_PAIRS` pairs (default `MEASURE_PAIRS`) on the optimization's own view (`MEASURE_SCREEN_VIEWS` to name others), with `run.sh` given `CW_VIEWS`. If the view moves less than `MEASURE_SCREEN_MIN_GAIN` % (default 1; positive = faster), the verdict is REVERT (screened-out) and nothing more is measured. Otherwise the full block follows at once, with no heat-soak or warm-ups (the Mac is warm, both builds have run), and gives the verdict. Saves time only when the harness honours `CW_VIEWS`. |
+| `MEASURE_NOISE` | `strict` | `tolerant` | A launch the harness reports as not quiet counts (marked `noisy` in the records) instead of being repeated: A and B alternate, so steady background load hits both. A display setup that differs from the baseline's is a warning, and a Mac that stays warm or busy past `MEASURE_READY_WAIT` is measured anyway. Power, disk space and a locked screen still stop the run, and thermal pressure above `MEASURE_MAX_THERMAL` still repeats a launch. Exported to the harness, so `quiet.sh` can relax its own limits. |
+
+What it costs: a change that would win only on a view other than its own is screened out;
+a real gain smaller than `MEASURE_SCREEN_MIN_GAIN` can be screened out by noise; tolerant
+noise makes the A/B spread (and so the smallest change a block can detect) somewhat
+larger. What it never skips: the full gates before a change is reported as mergeable, and
+the full block (all views, the regression check on every other view) before any KEEP.
+
 ## Results
 
 Read the results as files — no Git needed:
@@ -253,7 +275,13 @@ Logs and agent session transcripts for every pass are in `workspace/proof/`.
 Edit `target.env` to override anything from `.github/codeweave.config`, e.g. iterations, models,
 `PHASE7_MAX_OPTIMIZATIONS`, `APP_WINDOW` (window size for measurements in a window; `GAME_WINDOW` is its older name and still works), `VISUAL_CHECK` (the rendered-output check, on/off),
 `MEASURE_PAIRS`, `MEASURE_HEAT_SOAK`, `MEASURE_MAX_THERMAL`, `MEASURE_READY_WAIT`,
-`MEASURE_MIN_FREE_GB` (free disk the readiness check asks for, default 15), `CHECKPOINTS`. Put the
+`MEASURE_MIN_FREE_GB` (free disk the readiness check asks for, default 15), `CHECKPOINTS`,
+`MEASURE_PATHS` (`game-frame core-bench` by default; `game-frame` for a project that counts only
+in-game measurements: Phase 6 then skips the benchmark A/A blocks and Phase 7 plans no benchmark
+entries), `PROFILE_TIMEOUT` (the profiling launch's limit, default 3600 s), and the
+[faster-cycle settings](#faster-cycles) (`GATES_BEFORE_MEASURE`, `GATES_QUICK`,
+`GATES_PARALLEL`, `MEASURE_SCREEN`, `MEASURE_SCREEN_MIN_GAIN`, `MEASURE_SCREEN_PAIRS`,
+`MEASURE_SCREEN_VIEWS`, `MEASURE_NOISE`). Put the
 project's own rules for the agents in `<run>/constraints/project.md` (see
 [Profile and project rules](#profile-and-project-rules)).
 

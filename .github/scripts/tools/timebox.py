@@ -10,6 +10,27 @@ import sys
 import time
 
 
+def signal_group(pgid, sig):
+    """Signal process group PGID; False once nothing in it is left. macOS refuses the whole
+    group with EPERM when one member cannot be signalled (e.g. a zombie), so then each
+    member is signalled on its own."""
+    try:
+        os.killpg(pgid, sig)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        out = subprocess.run(["pgrep", "-g", str(pgid)], capture_output=True, text=True).stdout
+        alive = False
+        for pid in out.split():
+            try:
+                os.kill(int(pid), sig)
+                alive = True
+            except (ProcessLookupError, PermissionError, ValueError):
+                pass
+        return alive
+
+
 def main():
     if len(sys.argv) < 3:
         sys.exit("usage: timebox.py SECONDS CMD...")
@@ -20,15 +41,17 @@ def main():
     except subprocess.TimeoutExpired:
         print(f"[timebox] {' '.join(sys.argv[2:])[:120]} timed out after {limit:.0f} s", file=sys.stderr)
         for sig in (signal.SIGTERM, signal.SIGKILL):
-            try:
-                os.killpg(proc.pid, sig)
-            except ProcessLookupError:
+            if not signal_group(proc.pid, sig):
                 break
             time.sleep(5)
-        proc.wait()
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
         sys.exit(124)
     except KeyboardInterrupt:
-        os.killpg(proc.pid, signal.SIGTERM)
+        signal_group(proc.pid, signal.SIGTERM)
         raise
 
 

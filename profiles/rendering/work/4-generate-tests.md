@@ -15,6 +15,7 @@ Implement in `integration-test/`:
   empty arrays (`${a[@]+"${a[@]}"}`).
 - `bench/` — the benchmark project(s) and any inputs, compiling the engine-free sources
   from the tree given by `--src` (do not copy sources into `bench/`).
+- `lib/` — any helpers the scripts call (parsers, data writers); frozen with the scripts.
 - `scope-map.tsv` — from section 8 of SOURCE-UNDER-INVESTIGATION.md.
 - `base-patches/*.patch` — only if section 5 specifies one; a unified diff against the
   target (paths relative to the target root) that `git apply` accepts.

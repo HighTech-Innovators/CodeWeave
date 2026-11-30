@@ -54,6 +54,9 @@ step_aa() {
 step_bench() {
   local entry key rc
   [ -s "$CW_MEASURE/bench/A.list" ] || { echo "no benchmarks"; return; }
+  if ! uses_path core-bench; then
+    echo "benchmark A/A skipped: MEASURE_PATHS=$MEASURE_PATHS (this project judges no benchmarks)"; return
+  fi
   while IFS= read -r entry; do
     [ -n "$entry" ] || continue
     key=$(block_key "$CW_MEASURE/bench/A" "$CW_MEASURE/bench/A" "$entry")
@@ -80,7 +83,7 @@ step_profile() {
   rm -rf "$CW_MEASURE/profile"
   verify_manifests
   machine_ready
-  timebox "${PROFILE_TIMEOUT:-1800}" bash "$HARNESS/quiet.sh" bash "$HARNESS/run.sh" --profile \
+  timebox "${PROFILE_TIMEOUT:-3600}" bash "$HARNESS/quiet.sh" bash "$HARNESS/run.sh" --profile \
     --artifact "$(state_get A_APP)" --out "$CW_MEASURE/profile" > proof/6-profile.log 2>&1 \
     || { tail -20 proof/6-profile.log; echo "WARNING: profiling launch failed"; }
   if [ -f "$CW_MEASURE/profile/profile.md" ]; then

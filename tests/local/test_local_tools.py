@@ -421,6 +421,51 @@ class MeasureTest(unittest.TestCase):
         self.assertTrue(rec["complete"])
         self.assertEqual(rec["whole_pairs"], 3)
 
+    def noisy_harness(self):
+        """run.sh that reports every launch as not quiet and records the CW_VIEWS it got."""
+        h = self.tmp / "noisy"; h.mkdir()
+        (h / "run.sh").write_text(
+            '#!/bin/bash\n'
+            'while [ $# -gt 0 ]; do case "$1" in --out) out="$2"; shift 2;; *) shift;; esac; done\n'
+            'echo "${CW_VIEWS:-all}" > "$out/views.txt"\n'
+            'printf \'{"views":{"landing":{"frame_ms":5,"cpu_ms":3}},"noise":{"quiet":false,"reasons":["busy"]}}\' > "$out/metrics.json"\n')
+        (h / "run.sh").chmod(0o755)
+        return h
+
+    def noisy_block(self, *extra, ok=(0, 1)):
+        out = self.tmp / "nblock"
+        run(TOOLS / "measure.py", "game", "--name", "t", "--out", out, "--harness", self.noisy_harness(),
+            "--a", "A", "--b", "B", "--pairs", "2", "--heat-soak", "0", "--gap", "0", "--window", "",
+            "--retries", "1", "--ignore-thermal", *extra, ok=ok)
+        return json.loads((out / "records.json").read_text())
+
+    def test_noisy_launches_repeat_when_strict(self):
+        rec = self.noisy_block()
+        self.assertFalse(rec["complete"])
+        self.assertTrue(all(l["discarded"] for l in rec["launches"] if l["role"] == "pair"))
+
+    def test_noisy_launches_count_when_tolerant(self):
+        rec = self.noisy_block("--noise", "tolerant", ok=(0,))
+        self.assertTrue(rec["complete"])
+        pairs = [l for l in rec["launches"] if l["role"] == "pair"]
+        self.assertEqual(len(pairs), 4)
+        self.assertTrue(all(l["noisy"] == ["busy"] and not l["discarded"] for l in pairs))
+
+    def test_views_reach_every_launch(self):
+        rec = self.noisy_block("--noise", "tolerant", "--views", "load-a,landing", ok=(0,))
+        for l in rec["launches"]:
+            self.assertEqual((Path(l["out_dir"]) / "views.txt").read_text().strip(), "load-a,landing")
+
+    def test_heat_soak_replaces_a_warm_up(self):
+        out = self.tmp / "soak"
+        run(TOOLS / "measure.py", "game", "--name", "t", "--out", out, "--harness", self.harness,
+            "--a", "A", "--b", "B", "--pairs", "1", "--heat-soak", "1", "--gap", "0", "--window", "",
+            "--ignore-thermal", ok=(0,))
+        roles = [(l["side"], l["role"]) for l in json.loads((out / "records.json").read_text())["launches"]]
+        self.assertEqual(roles[0], ("A", "heat-soak"))
+        self.assertIn(("B", "warm-up"), roles)
+        self.assertNotIn(("A", "warm-up"), roles)
+
     def test_thermal_threshold(self):
         import types
         sys.path.insert(0, str(TOOLS))

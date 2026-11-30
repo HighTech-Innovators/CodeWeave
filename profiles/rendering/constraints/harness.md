@@ -23,6 +23,11 @@ target's scripts, which manage that.
   per view the median frame, main-thread CPU and GPU milliseconds. Choose views that
   are fixed and repeatable (pinned camera, time of day, seed, weather); report work
   still loading as `pending`.
+- **Screening launches measure fewer views.** Phase 7 first measures a change on its own
+  view only (`MEASURE_SCREEN=on`, this profile's default): `run.sh` then gets `CW_VIEWS`,
+  the views wanted. Leave out what the target can skip for them (a loading stop, a whole
+  group of steady views) and report every view you did measure. A full launch (no
+  `CW_VIEWS`) must stay exactly as it is.
 - **Loading views** — when the project's goals ask for faster loading (content, terrain
   or detail that appears late, pop-in, streaming, time until a place is ready): add one
   or more views that measure it, next to the steady views. A loading view is a scripted,
@@ -94,7 +99,9 @@ per process:
 ## Correctness
 
 - `test.sh core`: the target's fast engine-free test suite.
-- `test.sh scope:<…>`: the target's test categories/features; refuse unknown names.
+- `test.sh scope:<…>`: the target's test categories/features; refuse unknown names. When
+  `CW_GATES_DONE` names `core` and a scope's run would repeat core tests, leave those out
+  if the target's runner can (the core gate already ran them on this tree).
 - `test.sh selftest:<…>`: the target's end-to-end self-test scenarios, played with
   `--artifact` (never the developer's own installed build).
 - Count tests that ran; zero tests in a requested scope is a failure.

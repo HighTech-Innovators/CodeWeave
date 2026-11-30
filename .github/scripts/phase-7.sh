@@ -50,6 +50,12 @@ judged_metric() {
   esac
 }
 
+# path_note — a sentence for the selection pass when the project allows only some measurement paths.
+path_note() {
+  [ "$MEASURE_PATHS" = "game-frame core-bench" ] && return 0
+  echo "Use only these measurement paths: $MEASURE_PATHS (MEASURE_PATHS). "
+}
+
 validate_plan() {
   local n path view metric bench why problems=""
   for n in $(seq "$FIRST" "$LAST"); do
@@ -66,6 +72,10 @@ validate_plan() {
                     ''|*[!A-Za-z0-9_-]*) problems="$problems; entry $n: core-bench needs Bench: a benchmark name or new:name (got '$bench')" ;;
                   esac ;;
       *) problems="$problems; entry $n: Measurement path must be game-frame or core-bench (got '$path')" ;;
+    esac
+    case "$path" in
+      game-frame|core-bench) uses_path "$path" \
+        || problems="$problems; entry $n: Measurement path $path is not used by this project (MEASURE_PATHS=$MEASURE_PATHS)" ;;
     esac
   done
   [ -z "$problems" ] || { echo "ERROR: optimization-plan.md is not usable:${problems#;}" >&2; return 1; }
@@ -96,7 +106,7 @@ step_select() {
         fi
       done; } > "$PLAN"
   else
-    agent_pass "Work on the task described in work/7-select-hotspots.md and constraints/project.md (this project's goals and rules are at its end, under This project). Plan exactly $MAX_OPT optimizations in integration-test/optimization-plan.md, numbered $FIRST to $LAST ('## Optimization $FIRST: …').$earlier Read integration-test/reports/baseline.md (noise and MDE per view and benchmark), integration-test/reports/profiler-summary.md, integration-test/SOURCE-UNDER-INVESTIGATION.md, book/_generated/performance-map.md and the ADRs. $(visual_note)" \
+    agent_pass "Work on the task described in work/7-select-hotspots.md and constraints/project.md (this project's goals and rules are at its end, under This project). Plan exactly $MAX_OPT optimizations in integration-test/optimization-plan.md, numbered $FIRST to $LAST ('## Optimization $FIRST: …').$earlier Read integration-test/reports/baseline.md (noise and MDE per view and benchmark), integration-test/reports/profiler-summary.md, integration-test/SOURCE-UNDER-INVESTIGATION.md, book/_generated/performance-map.md and the ADRs. $(path_note)$(visual_note)" \
       "$model" proof/7-select.md proof/7-select-session.md || agent_stop
     guard_target_unchanged proof/7-select.md
     restore_framework
@@ -207,16 +217,85 @@ gate_vs_base() {   # SCOPE CHANGE_LOG CHANGE_RC BRANCH [BASE_ARTIFACT] → 0 = a
   [ -f "$d/$key.rc" ] && base_rc=$(cat "$d/$key.rc")
   "$CW_PY" "$CW_TOOLS/gate_compare.py" --base "$d/$key.log" --base-rc "$base_rc" --change "$2" --change-rc "$3"
 }
-run_gate() {   # SCOPE LOG NOTES BRANCH [B_ARTIFACT] [BASE_ARTIFACT] → 0 = passed, or failed only as the base does
+gate_test() {   # SCOPE LOG [ARTIFACT] — run one gate on the change; its exit code goes to LOG.rc
   local rc=0
-  timebox "${TEST_TIMEOUT:-1800}" bash "$HARNESS/test.sh" "$1" --src "$PWD/src" ${5:+--artifact "$5"} > "$2" 2>&1 || rc=$?
-  [ $rc -eq 0 ] && return 0
+  timebox "${TEST_TIMEOUT:-1800}" bash "$HARNESS/test.sh" "$1" --src "$PWD/src" ${3:+--artifact "$3"} > "$2" 2>&1 || rc=$?
+  echo "$rc" > "$2.rc"
+}
+gate_judge() {   # SCOPE LOG NOTES BRANCH [BASE_ARTIFACT] → 0 = passed, or failed only as the base does
+  local rc
+  rc=$(cat "$2.rc" 2> /dev/null || echo 1)
+  [ "$rc" -eq 0 ] && return 0
   [ "${DRY_RUN:-false}" = "true" ] && return 1
-  [ $rc -eq 124 ] && { echo "$1: timed out after ${TEST_TIMEOUT:-1800} s (TEST_TIMEOUT)" | tee -a "$3"; return 1; }
-  if gate_vs_base "$1" "$2" "$rc" "$4" "${6:-}" > "$2.vs-base"; then
+  [ "$rc" -eq 124 ] && { echo "$1: timed out after ${TEST_TIMEOUT:-1800} s (TEST_TIMEOUT)" | tee -a "$3"; return 1; }
+  if gate_vs_base "$1" "$2" "$rc" "$4" "${5:-}" > "$2.vs-base"; then
     echo "$1: $(cat "$2.vs-base")" | tee -a "$3"; return 0
   fi
   echo "$1: $(cat "$2.vs-base")" | tee -a "$3"; return 1
+}
+
+# run_gates WHICH TAG — the correctness gates for the change in ./src (B built as $b_app; uses the
+# cycle's $dir, $branch, $base_sha). WHICH is `all` (core, the scope map's and the agent's scopes and
+# self-tests) or `quick` (only GATES_QUICK). Sets GATES_FAILED (empty = passed) and GATES_SCOPES /
+# GATES_SELFTESTS; logs go to $dir/gate-{core,scopes,selftest}-TAG.log, base notes to
+# $dir/gates-vs-base-TAG.txt. The gates run first, then each failure is judged against the base one
+# at a time (a base run sets the change in ./src aside, so nothing may be running in it then).
+run_gates() {
+  local which="$1" tag="$2" words core="" scopes selftests sp="" notes="$dir/gates-vs-base-$2.txt"
+  if [ "$which" = quick ]; then
+    words="$GATES_QUICK"
+  else
+    local all_changed
+    all_changed=$( { git -C src diff --name-only "$base_sha"; git -C src ls-files --others --exclude-standard; } | sort -u | tr '\n' ' ')
+    words="core $(scopes_for_changes "$all_changed") $(val_field 'Test scopes' | tr ',' ' ')"
+  fi
+  echo "$words" | tr ' ' '\n' | grep -qx core && core=1
+  selftests=$(echo "$words" | tr ' ' '\n' | grep '^selftest:' | sed 's/^selftest://' | sort -u | tr '\n' ',' | sed 's/,$//')
+  # Scopes come as `test.sh list` prints them (scope:terrain) or bare (terrain); the gate adds the prefix once.
+  scopes=$(echo "$words" | tr ' ' '\n' | grep -v '^selftest:' | sed 's/^scope://' | grep -v '^core$' | grep -v '^$' | sort -u | tr '\n' ',' | sed 's/,$//')
+  GATES_FAILED=""; GATES_SCOPES="$scopes"; GATES_SELFTESTS="$selftests"
+  : > "$notes"
+  rm -f "$dir"/gate-*-"$tag".log*
+  if [ -z "$core$scopes$selftests" ]; then
+    echo "gates ($which): none (GATES_QUICK is empty) — the build is the only check before measuring"
+    return 0
+  fi
+  # GATES_PARALLEL=on: self-tests play the built artefact, not the tree, so they can run beside the unit tests.
+  if [ -n "$selftests" ] && [ "$GATES_PARALLEL" = on ]; then
+    gate_test "selftest:$selftests" "$dir/gate-selftest-$tag.log" "$b_app" &
+    sp=$!
+  fi
+  [ -n "$core" ] && gate_test core "$dir/gate-core-$tag.log"
+  if [ -n "$scopes" ]; then
+    # Contract: CW_GATES_DONE names the gates already run on this tree in this attempt, so a
+    # harness whose scopes include those tests may skip them.
+    if [ -n "$core" ]; then export CW_GATES_DONE=core; fi
+    gate_test "scope:$scopes" "$dir/gate-scopes-$tag.log"
+    unset CW_GATES_DONE
+  fi
+  if [ -n "$selftests" ]; then
+    if [ -n "$sp" ]; then wait "$sp" || true
+    else gate_test "selftest:$selftests" "$dir/gate-selftest-$tag.log" "$b_app"; fi
+  fi
+  if [ -n "$core" ]; then gate_judge core "$dir/gate-core-$tag.log" "$notes" "$branch" || GATES_FAILED="$GATES_FAILED core"; fi
+  if [ -n "$scopes" ]; then
+    gate_judge "scope:$scopes" "$dir/gate-scopes-$tag.log" "$notes" "$branch" || GATES_FAILED="$GATES_FAILED scope:$scopes"
+  fi
+  if [ -n "$selftests" ]; then
+    gate_judge "selftest:$selftests" "$dir/gate-selftest-$tag.log" "$notes" "$branch" "$(state_get A_APP)" \
+      || GATES_FAILED="$GATES_FAILED selftest:$selftests"
+  fi
+  teardown
+  echo "gates ($which): $(echo "${core:+core} ${scopes:+scope:$scopes} ${selftests:+selftest:$selftests}" | xargs | sed 's/ /, /g') → ${GATES_FAILED:-all passed}"
+}
+
+gate_failures_to_val() {   # TAG LABEL — write run_gates' failures into the validation file for the next attempt
+  case "$GATES_FAILED" in *" core"*) append_val "Gate failure: core tests ($2)" "$dir/gate-core-$1.log" ;; esac
+  case "$GATES_FAILED" in *" scope:"*) append_val "Gate failure: $GATES_SCOPES ($2)" "$dir/gate-scopes-$1.log" ;; esac
+  case "$GATES_FAILED" in *" selftest:"*) append_val "Gate failure: self-test $GATES_SELFTESTS ($2)" "$dir/gate-selftest-$1.log" ;; esac
+  if [ -s "$dir/gates-vs-base-$1.txt" ]; then
+    { echo; echo "Compared with the same gates on the unchanged base (failures the base shares are not yours):"; cat "$dir/gates-vs-base-$1.txt"; } >> "$VAL"
+  fi
 }
 
 write_failed_verdict() {   # N REASON
@@ -228,6 +307,37 @@ json.dump({"schema": "local-v1", "opt": opt, "decision": "FAILED", "decision_sig
           open(prefix + ".json", "w"), indent=2)
 open(prefix + ".md", "w").write(f"# Verdict: optimization {opt}\n\n**FAILED** ({reason})\n")
 EOF
+}
+
+write_screened_verdict() {   # N VIEW METRIC GAIN — MEASURE_SCREEN stopped the change after its screening block
+  "$CW_PY" - "$REPORTS/ab-comparison-opt$1" "$1" "$2" "$3" "$4" "$MEASURE_SCREEN_MIN_GAIN" <<'EOF'
+import json, sys
+prefix, opt, view, metric, gain, need = sys.argv[1:7]
+json.dump({"schema": "local-v1", "opt": opt, "decision": "REVERT", "decision_signal": "screened-out",
+           "measurement_path": "end-to-end", "screen_view": view, "screen_metric": metric,
+           "screen_delta_pct": float(gain), "screen_min_gain_pct": float(need)},
+          open(prefix + ".json", "w"), indent=2)
+open(prefix + ".md", "w").write(
+    f"# Verdict: optimization {opt}\n\n**REVERT** (screened-out)\n\n"
+    f"The screening block (MEASURE_SCREEN) moved {view} {metric} by {float(gain):+.2f}% (positive = faster), "
+    f"below the {float(need):g}% a change needs to be measured in full (MEASURE_SCREEN_MIN_GAIN). "
+    f"Details: integration-test/reports/ab-screen-opt{opt}.md\n")
+EOF
+}
+
+fail_after_measuring() {   # N DECISION FAILED_GATES — a measured KEEP/INVESTIGATE that failed the full gates
+  "$CW_PY" - "$REPORTS/ab-comparison-opt$1" "$2" "$3" <<'EOF'
+import json, sys
+prefix, measured, gates = sys.argv[1:4]
+d = json.load(open(prefix + ".json"))
+d.update(decision="FAILED", decision_signal=f"measured {measured}, then failed the full gates:{gates}",
+         measured_decision=measured)
+json.dump(d, open(prefix + ".json", "w"), indent=2)
+with open(prefix + ".md", "a") as f:
+    f.write(f"\n## FAILED after measuring\n\nThe change measured **{measured}**, but failed the full correctness gates "
+            f"run after measuring (GATES_BEFORE_MEASURE=quick):{gates}. It is not mergeable as it is.\n")
+EOF
+  echo "Optimization $1: measured $2, then failed the full gates:$3"
 }
 
 step_cycle() {
@@ -281,33 +391,14 @@ step_cycle() {
         append_val "Build unchanged (attempt $iter)" "$dir/attempt.log"; continue
       fi
 
-      group "Optimization $n, attempt $iter — correctness gates"
-      local all_changed scopes selftests failed=""
-      all_changed=$( { git -C src diff --name-only "$base_sha"; git -C src ls-files --others --exclude-standard; } | sort -u | tr '\n' ' ')
-      scopes="$(scopes_for_changes "$all_changed") $(val_field 'Test scopes' | tr ',' ' ')"
-      selftests=$(echo "$scopes" | tr ' ' '\n' | grep '^selftest:' | sed 's/^selftest://' | sort -u | tr '\n' ',' | sed 's/,$//')
-      scopes=$(echo "$scopes" | tr ' ' '\n' | grep -v '^selftest:' | grep -v '^core$' | grep -v '^$' | sort -u | tr '\n' ',' | sed 's/,$//')
-      local notes="$dir/gates-vs-base-$iter.txt"
-      : > "$notes"
-      run_gate core "$dir/gate-core-$iter.log" "$notes" "$branch" || failed="$failed core"
-      if [ -n "$scopes" ]; then
-        run_gate "scope:$scopes" "$dir/gate-scopes-$iter.log" "$notes" "$branch" || failed="$failed scope:$scopes"
-      fi
-      if [ -n "$selftests" ]; then
-        run_gate "selftest:$selftests" "$dir/gate-selftest-$iter.log" "$notes" "$branch" "$b_app" "$(state_get A_APP)" \
-          || failed="$failed selftest:$selftests"
-      fi
-      teardown
-      echo "gates: core${scopes:+, scope:$scopes}${selftests:+, selftest:$selftests} → ${failed:-all passed}"
+      group "Optimization $n, attempt $iter — correctness gates ($GATES_BEFORE_MEASURE)"
+      run_gates "$GATES_BEFORE_MEASURE" "$iter"
       endgroup
-      if [ -n "$failed" ]; then
-        case "$failed" in *" core"*) append_val "Gate failure: core tests (attempt $iter)" "$dir/gate-core-$iter.log" ;; esac
-        case "$failed" in *" scope:"*) append_val "Gate failure: $scopes (attempt $iter)" "$dir/gate-scopes-$iter.log" ;; esac
-        case "$failed" in *" selftest:"*) append_val "Gate failure: self-test $selftests (attempt $iter)" "$dir/gate-selftest-$iter.log" ;; esac
-        [ -s "$notes" ] && { echo; echo "Compared with the same gates on the unchanged base (failures the base shares are not yours):"; cat "$notes"; } >> "$VAL"
+      if [ -n "$GATES_FAILED" ]; then
+        gate_failures_to_val "$iter" "attempt $iter"
         continue
       fi
-      { echo "B_APP=$b_app"; echo "B_CODE=$b_code"; echo "ITER=$iter"; } > "$dir/gated"
+      { echo "B_APP=$b_app"; echo "B_CODE=$b_code"; echo "ITER=$iter"; echo "GATES_RUN=$GATES_BEFORE_MEASURE"; } > "$dir/gated"
       passed=1
       break
     done
@@ -340,13 +431,47 @@ step_cycle() {
     touch "$dir/bench-built"
   fi
 
+  local order=ABBA rc base_json="$CW_MEASURE/baseline.json" screened_now=""
+  [ $((n % 2)) -eq 0 ] && order=BAAB
+  [ -f "$base_json" ] || base_json=""
+
+  # MEASURE_SCREEN=on: a short block on the optimization's own view first (run.sh gets CW_VIEWS).
+  # A change that does not move that view by MEASURE_SCREEN_MIN_GAIN % is not measured further.
+  if [ "$MEASURE_SCREEN" = on ] && [ "$mpath" = game-frame ] && [ ! -f "$dir/measured" ] && [ ! -f "$dir/screened" ]; then
+    machine_ready
+    group "Optimization $n — screening block ($order, ${MEASURE_SCREEN_VIEWS:-$view})"
+    BLOCK_VIEWS="${MEASURE_SCREEN_VIEWS:-$view}"; BLOCK_PAIRS="$MEASURE_SCREEN_PAIRS"
+    set +e; measure_block game "opt$n-screen" "$(state_get A_APP)" "$B_APP" "$order"; rc=$?; set -e
+    # BLOCK_* are read by measure_block (lib/local.sh).
+    # shellcheck disable=SC2034
+    BLOCK_VIEWS="" BLOCK_PAIRS=""
+    endgroup
+    [ $rc -le 1 ] || { echo "ERROR: the screening block failed (exit $rc)" >&2; exit 1; }
+    "$CW_PY" "$CW_TOOLS/ab_frames.py" compare --records "$CW_MEASURE/blocks/opt$n-screen/records.json" \
+      --view "$view" --metric "$metric" ${base_json:+--baseline "$base_json"} --out "$dir/screen" || true
+    local gain
+    gain=$("$CW_PY" -c 'import json,sys; d=json.load(open(sys.argv[1])); p=d.get("primary") or {}
+print("" if d.get("decision") == "INCOMPLETE" or p.get("delta_pct") is None else round(p["delta_pct"], 2))' "$dir/screen.json" 2> /dev/null || true)
+    [ -f "$dir/screen.md" ] && cp "$dir/screen.md" "$REPORTS/ab-screen-opt$n.md"
+    if [ -n "$gain" ] && "$CW_PY" -c 'import sys; sys.exit(0 if float(sys.argv[1]) < float(sys.argv[2]) else 1)' "$gain" "$MEASURE_SCREEN_MIN_GAIN"; then
+      echo "screening: $view $metric moved ${gain}% (positive = faster), below MEASURE_SCREEN_MIN_GAIN ${MEASURE_SCREEN_MIN_GAIN}%: not measured further"
+      write_screened_verdict "$n" "$view" "$metric" "$gain"
+      git -C src add -A -- . ':(exclude)codeweave-results' && git -C src commit -q -m "opt/$n: $name (screened out)" || true
+      finish_cycle "$n" "$name" "$branch" "REVERT (screened-out)" yes
+      return
+    fi
+    echo "screening: $view $metric moved ${gain:-?}% (positive = faster): measuring in full"
+    touch "$dir/screened"; screened_now=1
+  fi
+
   if [ ! -f "$dir/measured" ]; then
     machine_ready
-    local order=ABBA
-    [ $((n % 2)) -eq 0 ] && order=BAAB
-    local rc
+    # Straight after a screening block the Mac is warm and both builds have run: no heat-soak or warm-ups.
+    if [ -n "$screened_now" ]; then BLOCK_HEAT_SOAK=0; BLOCK_WARMUPS=0; fi
     group "Optimization $n — game A/B block ($order)"
     set +e; measure_block game "opt$n-game" "$(state_get A_APP)" "$B_APP" "$order"; rc=$?; set -e
+    # shellcheck disable=SC2034
+    BLOCK_HEAT_SOAK="" BLOCK_WARMUPS=""
     endgroup
     # 0 = complete, 1 = incomplete (judged as INCOMPLETE); anything else is a crash: resume re-measures
     [ $rc -le 1 ] || { echo "ERROR: the game measurement block failed (exit $rc)" >&2; exit 1; }
@@ -360,8 +485,7 @@ step_cycle() {
   fi
 
   group "Optimization $n — verdict"
-  local caps=() primary guard="" base_json="$CW_MEASURE/baseline.json"
-  [ -f "$base_json" ] || base_json=""
+  local caps=() primary guard=""
   "$CW_PY" "$CW_TOOLS/ab_frames.py" compare --records "$CW_MEASURE/blocks/opt$n-game/records.json" \
     --view "$view" --metric "$metric" ${base_json:+--baseline "$base_json"} --out "$dir/game"
   primary="$dir/game.json"
@@ -389,7 +513,28 @@ step_cycle() {
   cp "$dir/game.md" "$REPORTS/ab-game-opt$n.md"
   [ -f "$dir/bench.md" ] && cp "$dir/bench.md" "$REPORTS/ab-bench-opt$n.md"
   if [ -f "$dir/visual.md" ]; then cp "$dir/visual.md" "$REPORTS/visual-opt$n.md"; fi
+  [ -f "$REPORTS/ab-screen-opt$n.md" ] && printf '\n## Screening block\n\nThe change first passed a screening block on %s (MEASURE_SCREEN): %s\n' \
+    "${MEASURE_SCREEN_VIEWS:-$view}" "integration-test/reports/ab-screen-opt$n.md" >> "$REPORTS/ab-comparison-opt$n.md"
   endgroup
+
+  # GATES_BEFORE_MEASURE=quick: only a change worth keeping gets the full gates, after measuring.
+  local decision gate_ok=yes
+  decision=$("$CW_PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["decision"])' "$REPORTS/ab-comparison-opt$n.json")
+  if [ "${GATES_RUN:-all}" = quick ] && { [ "$decision" = KEEP ] || [ "$decision" = INVESTIGATE ]; }; then
+    if [ ! -f "$dir/gated-full" ]; then
+      group "Optimization $n — full correctness gates (measured $decision)"
+      run_gates all full
+      endgroup
+      echo "${GATES_FAILED:-passed}" > "$dir/gated-full"
+    fi
+    if [ "$(cat "$dir/gated-full")" != passed ]; then
+      gate_ok=no
+      fail_after_measuring "$n" "$decision" "$(cat "$dir/gated-full")"
+    elif [ -s "$dir/gates-vs-base-full.txt" ]; then
+      { echo; echo "## Correctness gates that fail on the base too"; echo; sed 's/^/- /' "$dir/gates-vs-base-full.txt"; } \
+        >> "$REPORTS/ab-comparison-opt$n.md"
+    fi
+  fi
 
   # Commit only the agent's own changes (protected paths are already restored).
   local paths
@@ -402,7 +547,7 @@ step_cycle() {
   git -C src commit -q -m "opt/$n: $name" || true
   local verdict
   verdict=$("$CW_PY" -c 'import json,sys; d=json.load(open(sys.argv[1])); print("%s (%s)" % (d["decision"], d["decision_signal"]))' "$REPORTS/ab-comparison-opt$n.json")
-  finish_cycle "$n" "$name" "$branch" "$verdict" yes
+  finish_cycle "$n" "$name" "$branch" "$verdict" "$gate_ok"
 }
 
 finish_cycle() {   # N NAME BRANCH VERDICT GATE_OK

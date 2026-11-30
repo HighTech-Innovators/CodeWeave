@@ -22,6 +22,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Items that pass by themselves (a warm Mac cools, a load settles, a backup ends) or that A and B
+# share alike all block long (the display). Power, disk and a locked screen need someone to act.
+SOFT = {"thermal", "time machine", "display", "target quiet check"}
+
 
 def sh(cmd, timeout=30):
     try:
@@ -126,6 +130,8 @@ def main():
                     help="store the current display signature in --state if none is stored")
     ap.add_argument("--quiet-check", help="the target's fit-to-measure command")
     ap.add_argument("--min-free-gb", type=float, default=25)
+    ap.add_argument("--tolerant", action="store_true",
+                    help="MEASURE_NOISE=tolerant: a display change since the baseline is a warning, not a failure")
     ap.add_argument("--path", default=str(Path.home()))
     args = ap.parse_args()
 
@@ -144,9 +150,14 @@ def main():
         items.append(("display", True, f"recorded: {text}"))
     elif stored is None:
         items.append(("display", True, f"{text} (not yet recorded)"))
+    elif sig == stored:
+        items.append(("display", True, text))
     else:
-        items.append(("display", sig == stored,
-                      f"{text}" + ("" if sig == stored else " — differs from the setup the baseline was measured on")))
+        # Tolerant: A and B are measured on the same displays all block long, so a change since the
+        # baseline is a warning (??), not a stop.
+        items.append(("display", None if args.tolerant else False,
+                      f"{text} — differs from the setup the baseline was measured on"
+                      + (" (MEASURE_NOISE=tolerant: measuring anyway)" if args.tolerant else "")))
 
     if args.quiet_check:
         rc, out = sh(["bash", "-c", args.quiet_check], timeout=300)
@@ -154,12 +165,17 @@ def main():
         items.append(("target quiet check", rc == 0, f"exit {rc}: {last}" if rc else "fit to measure"))
 
     ok = True
+    hard = False
     for name, good, note in items:
         mark = "ok  " if good else ("??  " if good is None else "FAIL")
         print(f"  {mark} {name}: {note}")
         ok = ok and good is not False
-    print(json.dumps({"fit": ok, "items": [{"item": n, "ok": g, "note": t} for n, g, t in items]}))
-    sys.exit(0 if ok else 3)
+        hard = hard or (good is False and name not in SOFT)
+    print(json.dumps({"fit": ok, "soft_only": not ok and not hard,
+                      "items": [{"item": n, "ok": g, "note": t} for n, g, t in items]}))
+    # 3: not fit; 4: not fit only for passing reasons (heat, load, a backup, the display), which a
+    # tolerant run waits out and then measures through.
+    sys.exit(0 if ok else (3 if hard else 4))
 
 
 if __name__ == "__main__":

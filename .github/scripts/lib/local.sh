@@ -14,7 +14,9 @@ CW_PROFILE_DIR="$(cd "$CW_LIB_DIR/../.." && pwd)/profile"
 CW_PY="${CW_PY:-python3}"
 HARNESS="integration-test"
 # The contract files frozen at Checkpoint 1 (see docs/harness-contract.md).
-HARNESS_FILES="build.sh test.sh run.sh bench.sh quiet.sh scope-map.tsv bench base-patches"
+# lib/ holds the scripts' own helpers (parsers, data writers): they decide what a launch
+# reports, so they are frozen with the scripts.
+HARNESS_FILES="build.sh test.sh run.sh bench.sh quiet.sh scope-map.tsv bench base-patches lib"
 
 if [ -z "${CW_MEASURE:-}" ]; then
   echo "ERROR: Phases 3–8 run locally only — use run-local.sh" >&2
@@ -38,6 +40,54 @@ case "$VISUAL_CHECK" in
   *) echo "ERROR: VISUAL_CHECK must be on or off (got '$VISUAL_CHECK')" >&2; exit 2 ;;
 esac
 visual_check_on() { [ "$VISUAL_CHECK" = on ]; }
+
+# Measurement paths this project's optimizations may be judged on (MEASURE_PATHS, words from
+# game-frame and core-bench; default both). A project that counts only in-game measurements sets
+# MEASURE_PATHS=game-frame: Phase 6 then skips the benchmark A/A blocks, Phase 7 plans none.
+MEASURE_PATHS="${MEASURE_PATHS:-game-frame core-bench}"
+for _p in $MEASURE_PATHS; do
+  case "$_p" in
+    game-frame|core-bench) ;;
+    *) echo "ERROR: MEASURE_PATHS takes game-frame and/or core-bench (got '$MEASURE_PATHS')" >&2; exit 2 ;;
+  esac
+done
+unset _p
+uses_path() { case " $MEASURE_PATHS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+
+# How much Phase 7 spends on each optimization (docs/local-runs.md, "Faster cycles"). The defaults
+# keep the full protocol; a profile or target.env trades some of it for time.
+#   GATES_BEFORE_MEASURE  all: every gate before measuring | quick: only GATES_QUICK before, the full
+#                         gates after measuring, and only for a KEEP or INVESTIGATE
+#   GATES_QUICK           gates run before measuring in quick mode (core, scope:<s>, selftest:<s>; empty = build only)
+#   GATES_PARALLEL        on: self-test gates (they play the built artefact) run beside the unit-test gates
+#   MEASURE_SCREEN        on: a screening block on the optimization's own view first (run.sh gets CW_VIEWS);
+#                         a change that moves it less than MEASURE_SCREEN_MIN_GAIN % is not measured in full
+#   MEASURE_NOISE         strict: a launch the harness calls not quiet is discarded, an unfit Mac stops the run |
+#                         tolerant: such launches count (A and B alternate, so slow background load cancels out),
+#                         a display change is only a warning, and an unfit Mac is waited for, then measured anyway
+GATES_BEFORE_MEASURE="${GATES_BEFORE_MEASURE:-all}"
+GATES_QUICK="${GATES_QUICK:-}"
+GATES_PARALLEL="${GATES_PARALLEL:-off}"
+MEASURE_SCREEN="${MEASURE_SCREEN:-off}"
+MEASURE_SCREEN_MIN_GAIN="${MEASURE_SCREEN_MIN_GAIN:-1}"
+MEASURE_SCREEN_PAIRS="${MEASURE_SCREEN_PAIRS:-${MEASURE_PAIRS:-6}}"
+MEASURE_SCREEN_VIEWS="${MEASURE_SCREEN_VIEWS:-}"
+MEASURE_NOISE="${MEASURE_NOISE:-strict}"
+# The harness may read MEASURE_NOISE too (e.g. a quiet.sh that relaxes its own load limit).
+export MEASURE_NOISE
+_bad_setting() { echo "ERROR: $1 must be $2 (got '$3')" >&2; exit 2; }
+case "$GATES_BEFORE_MEASURE" in all|quick) ;; *) _bad_setting GATES_BEFORE_MEASURE "all or quick" "$GATES_BEFORE_MEASURE" ;; esac
+case "$GATES_PARALLEL" in on|off) ;; *) _bad_setting GATES_PARALLEL "on or off" "$GATES_PARALLEL" ;; esac
+case "$MEASURE_SCREEN" in on|off) ;; *) _bad_setting MEASURE_SCREEN "on or off" "$MEASURE_SCREEN" ;; esac
+case "$MEASURE_NOISE" in strict|tolerant) ;; *) _bad_setting MEASURE_NOISE "strict or tolerant" "$MEASURE_NOISE" ;; esac
+case "$MEASURE_SCREEN_MIN_GAIN" in ''|*[!0-9.]*|*.*.*) _bad_setting MEASURE_SCREEN_MIN_GAIN "a percentage such as 1 or 2.5" "$MEASURE_SCREEN_MIN_GAIN" ;; esac
+case "$MEASURE_SCREEN_PAIRS" in ''|*[!0-9]*) _bad_setting MEASURE_SCREEN_PAIRS "a whole number" "$MEASURE_SCREEN_PAIRS" ;; esac
+for _g in $GATES_QUICK; do
+  case "$_g" in core|scope:?*|selftest:?*) ;; *) _bad_setting GATES_QUICK "words like core, scope:<s>, selftest:<s>" "$GATES_QUICK" ;; esac
+done
+unset _g
+# Per-block overrides a caller sets around one measure_block call (empty = the settings above).
+BLOCK_VIEWS=""; BLOCK_PAIRS=""; BLOCK_HEAT_SOAK=""; BLOCK_WARMUPS=""
 # visual_note — one sentence for agent instructions: is the rendered-output check on?
 visual_note() {
   if visual_check_on; then
@@ -139,15 +189,21 @@ machine_ready() {   # [--record-display]
   if [ "${DRY_RUN:-false}" = "true" ]; then echo "DRY RUN: machine readiness not checked"; return 0; fi
   # A Mac that is warm or busy right after a build usually settles by itself: wait
   # (MEASURE_READY_WAIT seconds, default 20 min) before stopping the run.
-  local out rc waited=0 wait_max="${MEASURE_READY_WAIT:-1200}" poll=60
+  local out rc waited=0 wait_max="${MEASURE_READY_WAIT:-1200}" poll=60 tolerant=""
+  [ "$MEASURE_NOISE" = tolerant ] && tolerant=--tolerant
   while :; do
     rc=0
     out=$("$CW_PY" "$CW_TOOLS/machine.py" check --state "$STATE" --path "$CW_MEASURE" \
-          --min-free-gb "${MEASURE_MIN_FREE_GB:-15}" \
+          --min-free-gb "${MEASURE_MIN_FREE_GB:-15}" $tolerant \
           --quiet-check "bash $HARNESS/quiet.sh --check" "$@") || rc=$?
     [ $rc -eq 0 ] && break
     if [ $waited -ge "$wait_max" ]; then
       echo "$out" | grep -v '^{' || true
+      # Tolerant: only passing reasons are left (heat, load, a backup): measure through them.
+      if [ -n "$tolerant" ] && [ $rc -eq 4 ]; then
+        echo "WARNING: the Mac is still not quiet after ${waited} s; measuring anyway (MEASURE_NOISE=tolerant: A and B alternate, so steady load hits both)"
+        return 0
+      fi
       echo "The Mac is still not fit to measure after ${waited} s (see above). Fix it and rerun the same phase to resume." >&2
       exit $EXIT_RESUMABLE
     fi
@@ -166,6 +222,7 @@ measure_block() {
   local kind="$1" name="$2" a="$3" b="$4" order="$5" entry="${6:-}" soak gap
   verify_manifests
   if [ "$kind" = "game" ]; then soak="${MEASURE_HEAT_SOAK:-180}"; else soak="${MEASURE_BENCH_HEAT_SOAK:-30}"; fi
+  [ -n "$BLOCK_HEAT_SOAK" ] && soak="$BLOCK_HEAT_SOAK"
   gap="${MEASURE_GAP_SECONDS:-10}"
   if [ "${DRY_RUN:-false}" = "true" ]; then soak=0; gap=0; fi
   rm -rf "$CW_MEASURE/blocks/$name"
@@ -175,8 +232,9 @@ measure_block() {
   [ "${DRY_RUN:-false}" = "true" ] && dry_flags="--ignore-thermal"
   bash "$HARNESS/quiet.sh" "$CW_PY" "$CW_TOOLS/measure.py" "$kind" --name "$name" \
     --out "$CW_MEASURE/blocks/$name" --harness "$PWD/$HARNESS" --a "$a" --b "$b" \
-    --pairs "${MEASURE_PAIRS:-6}" --order "$order" --heat-soak "$soak" --gap "$gap" \
-    --warmups "${MEASURE_WARMUPS:-1}" --retries "${MEASURE_RETRIES:-2}" \
+    --pairs "${BLOCK_PAIRS:-${MEASURE_PAIRS:-6}}" --order "$order" --heat-soak "$soak" --gap "$gap" \
+    --warmups "${BLOCK_WARMUPS:-${MEASURE_WARMUPS:-1}}" --retries "${MEASURE_RETRIES:-2}" \
+    --noise "$MEASURE_NOISE" ${BLOCK_VIEWS:+--views "$BLOCK_VIEWS"} \
     --launch-timeout "${MEASURE_LAUNCH_TIMEOUT:-900}" ${entry:+--entry "$entry"} \
     ${APP_WINDOW:+--window "$APP_WINDOW"} $dry_flags || rc=$?
   if [ $rc -eq 3 ]; then

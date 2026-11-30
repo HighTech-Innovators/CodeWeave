@@ -4,7 +4,8 @@ Phase 4 implements these files in `integration-test/` of the run workspace. The 
 Phases 5–8 (`run-local.sh`) only ever call them as described here; everything else —
 A/B order, records, statistics, verdicts, gates, integrity — is trusted CodeWeave code.
 After review at Checkpoint 1 the files are frozen by checksum: any later change stops
-the run. A target may supply its own versions in `~/codeweave-runs/<name>/harness/`.
+the run. Put the scripts' own helpers (parsers, data writers) in `integration-test/lib/`;
+it is frozen with them. A target may supply its own versions in `~/codeweave-runs/<name>/harness/`.
 
 All scripts run from the workspace root with `bash`, must work with macOS bash 3.2, and
 receive these environment variables:
@@ -17,6 +18,15 @@ receive these environment variables:
 | `CW_PY` | a Python 3 with scipy, numpy and Pillow |
 | `APP_WINDOW` | requested window size (e.g. `1600x900`) for targets measured in a window; also set as `GAME_WINDOW`, its older name |
 | `SOURCE_REPO_PATH` | the user's own checkout — **read-only** |
+| `MEASURE_NOISE` | `strict` or `tolerant` (see `docs/local-runs.md`); a `quiet.sh` may relax its own limits when tolerant |
+
+Set for some calls only (optional to honour; a harness that ignores them stays correct, just slower):
+
+| Variable | Given to | Meaning |
+|---|---|---|
+| `CW_VIEWS` | `run.sh` | comma-separated views a screening launch needs (`MEASURE_SCREEN=on`). Measure at least these and leave out what the target can skip; always report every view measured. Unset = all views. |
+| `CW_LAUNCH_ROLE`, `CW_LAUNCH_SIDE` | `run.sh`, `bench.sh` | `heat-soak`, `warm-up` or `pair`; `A` or `B` |
+| `CW_GATES_DONE` | `test.sh` | gates already run on this tree in this attempt (e.g. `core`). A scope whose run includes those tests may skip them. |
 
 Never write into `SOURCE_REPO_PATH`. Never write to the agent-facing `integration-test/reports/`
 from these scripts; write only to the `--out` folder.
