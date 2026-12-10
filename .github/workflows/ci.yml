@@ -44,7 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: actionlint (GitHub Actions workflow linter, incl. embedded shellcheck)
-        uses: raven-actions/actionlint@v2.2.0
+        uses: raven-actions/actionlint@v2.3.0
         with:
           fail-on-error: true
       - name: shellcheck (standalone .sh scripts)
